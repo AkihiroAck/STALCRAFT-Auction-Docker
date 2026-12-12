@@ -32,6 +32,13 @@ SECRET_KEY = os.getenv("SECRET_KEY")
 DEBUG = os.getenv("DEBUG")
 
 ALLOWED_HOSTS = ['*']
+CORS_ALLOWED_ORIGINS = [
+    "http://192.168.0.202:5173",
+    "http://localhost:5173",
+]
+CSRF_TRUSTED_ORIGINS = [
+    "http://192.168.0.202:5173",
+]
 
 
 # --------------------------------------- APPLICATION DEFINITION ---------------------------------------
@@ -44,12 +51,15 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'corsheaders',
     'auction',  # Приложение аукциона
 ]
 
 MIDDLEWARE = [
-    'whitenoise.middleware.WhiteNoiseMiddleware',  # Для обслуживания статических файлов
     'django.middleware.security.SecurityMiddleware',
+    'django.middleware.gzip.GZipMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',  # Для обслуживания статических файлов
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -134,12 +144,31 @@ REDIS_DB = os.getenv('REDIS_DB')
 # Настройка брокера и бэкенда для Celery
 CELERY_BROKER_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"  # Брокер будет пользоваться локальным Redis
 CELERY_RESULT_BACKEND = CELERY_BROKER_URL  # Хранить результаты в том же Redis
+
+# CELERY_BROKER_URL = f'redis://{REDIS_USERNAME}:{REDIS_PASSWORD}@{REDIS_PUBLIC_ENDPOINT_URL}:{REDIS_PUBLIC_ENDPOINT_PORT}'  # БРОКЕР будет пользоваться REDIS CLOUD
+# CELERY_BROKER_URL = 'sqla+sqlite:///celery_broker.sqlite'  # БРОКЕР будет пользоваться локальным sqlite
+# CELERY_IGNORE_RESULT = True  # Игнорируем результаты задач, чтобы не сохранять их
+
 CELERY_ACCEPT_CONTENT = ['application/json']  # Допустимый формат данных
 CELERY_TASK_SERIALIZER = 'json'  # Метод сериализации задач
 CELERY_RESULT_SERIALIZER = 'json'  # Метод сериализации результатов
 
 # Повторные попытки подключения брокера при запуске Celery
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+
+# Также обратите внимание, что Celery с версией выше 4+ не поддерживается Windows.
+# Поэтому если у вас версия Python 3.10 и выше,
+# запускайте Celery, добавив в команду флаг: --pool=solo.
+
+# Для запуска Celery нужно быть в директории project
+
+# Запустить Celery:
+# Для запуска периодических задач на Windows запустите в разных окнах терминала:
+# celery -A scaw worker -l INFO --pool=solo
+# celery -A scaw beat -l INFO
+
+# Удалить очередь
+# celery -A scaw purge
 
 
 # ---------------------------------------- INTERNATIONALIZATION ----------------------------------------
@@ -178,3 +207,12 @@ STATICFILES_DIRS = [
 # https://docs.djangoproject.com/en/5.1/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv('CORS_ALLOWED_ORIGINS', 'http://localhost:5173,http://127.0.0.1:5173').split(',')
+    if origin.strip()
+]
+
+CORS_ALLOW_CREDENTIALS = True

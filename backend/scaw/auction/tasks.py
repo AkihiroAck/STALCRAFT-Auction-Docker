@@ -6,6 +6,9 @@ import requests
 import os
 import json
 import base64
+import gzip
+import zlib
+import brotli
 from dotenv import load_dotenv
 from celery import shared_task
 from auction.models import SaleHistory, Item
@@ -20,13 +23,72 @@ load_dotenv()
 
 STALCRAFT_CLIENT_ID = os.getenv('STALCRAFT_CLIENT_ID')
 STALCRAFT_CLIENT_SECRET = os.getenv('STALCRAFT_CLIENT_SECRET')
-STALCRAFT_DATABASE_LISTING = os.getenv('STALCRAFT_DATABASE_LISTING')
+DEFAULT_STALCRAFT_DATABASE_LISTING = 'https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/listing.json'
+STALCRAFT_DATABASE_LISTING = os.getenv('STALCRAFT_DATABASE_LISTING', DEFAULT_STALCRAFT_DATABASE_LISTING)
 
 SC_HEADERS = {
     'Content-Type': 'application/json',
     'Client-Id': STALCRAFT_CLIENT_ID,
     'Client-Secret': STALCRAFT_CLIENT_SECRET,
 }
+
+GITHUB_HTTP_HEADERS = {
+    'Accept': 'application/vnd.github+json',
+    'User-Agent': 'STALCRAFT-Auction-Docker/1.0',
+}
+
+LISTING_FETCH_TIMEOUT_SECONDS = 30
+LISTING_RETRY_DELAY_SECONDS = 20
+
+
+def _decode_response_body(raw_body: bytes, content_encoding: str) -> bytes:
+    """Декодирует тело ответа с учетом Content-Encoding."""
+    encoding = (content_encoding or '').lower().strip()
+    if encoding == 'br':
+        return brotli.decompress(raw_body)
+    if encoding == 'gzip':
+        return gzip.decompress(raw_body)
+    if encoding == 'deflate':
+        return zlib.decompress(raw_body)
+    return raw_body
+
+def _load_listing_items_with_retry(url: str) -> list[dict]:
+    while True:
+        try:
+            response = requests.get(url, headers=GITHUB_HTTP_HEADERS, timeout=LISTING_FETCH_TIMEOUT_SECONDS)
+            response.raise_for_status()
+
+            payload = response.json()
+
+            if isinstance(payload, list):
+                return payload
+
+            if isinstance(payload, dict) and payload.get('content'):
+                content = payload['content']
+                if payload.get('encoding') == 'base64':
+                    content = base64.b64decode(content).decode('utf-8')
+                decoded = json.loads(content)
+                if isinstance(decoded, list):
+                    return decoded
+
+            raise ValueError('Некорректный формат listing.json: ожидался массив предметов')
+        except requests.Timeout as e:
+            log(
+                f"ERROR: Таймаут при получении listing ({url}): {e}. Повтор через {LISTING_RETRY_DELAY_SECONDS} сек.",
+                save=True,
+            )
+        except requests.RequestException as e:
+            log(
+                f"ERROR: Ошибка HTTP при получении listing ({url}): {e}. Повтор через {LISTING_RETRY_DELAY_SECONDS} сек.",
+                save=True,
+            )
+        except Exception as e:
+            log(
+                f"ERROR: Ошибка парсинга listing ({url}): {e}. Повтор через {LISTING_RETRY_DELAY_SECONDS} сек.",
+                save=True,
+            )
+
+        time.sleep(LISTING_RETRY_DELAY_SECONDS)
 
 
 async def get_history(item: Item, session: aiohttp.ClientSession, additional: str = 'false', limit: str = '20', offset: str = '0', region: str = 'RU', total_items: int = None, current_count: int = None) -> dict:
@@ -57,7 +119,9 @@ async def get_history(item: Item, session: aiohttp.ClientSession, additional: st
     while True:  # Бесконечный цикл для повторных попыток при ошибках
         try:
             async with session.get(url, headers=SC_HEADERS, params=params, timeout=21) as response:
-                response_json = await response.json()
+                raw_body = await response.read()
+                decoded_body = _decode_response_body(raw_body, response.headers.get('Content-Encoding', ''))
+                response_json = json.loads(decoded_body.decode('utf-8'))
                 if response.status != 200:
                     log(f'ERROR: {prefix}{item.name} [{item.item_id}]: Ошибка {response.status} при получении истории. Ответ: {response_json}', save=True)
                     await asyncio.sleep(10)
@@ -99,7 +163,7 @@ def start_get_history():
     async def main():  # Асинхронная функция для обработки пакетов предметов
         nonlocal count  # Используем внешний счетчик
         
-        async with aiohttp.ClientSession() as session:  # Создаем сессию для HTTP-запросов
+        async with aiohttp.ClientSession(auto_decompress=False) as session:  # Декодируем ответ вручную, чтобы корректно обрабатывать br/gzip/deflate
             for offset in range(0, total_items, parallel_limit):  # Итерируем по предметам пакетами
                 sub_batch = items[offset:offset + parallel_limit]  # Текущий пакет предметов
 
@@ -255,18 +319,7 @@ def sync_github_items_daily():
     time_start = time.time()
 
     try:
-        url = STALCRAFT_DATABASE_LISTING
-        response = requests.get(url)
-
-        if response.status_code != 200:
-            log(f"ERROR: Ошибка запроса: {response.status_code}", save=True)
-            return False
-
-        data = response.json()
-
-        # Декодируем base64 контент
-        content = base64.b64decode(data['content']).decode('utf-8')
-        items_data = json.loads(content)
+        items_data = _load_listing_items_with_retry(STALCRAFT_DATABASE_LISTING)
 
         # Подготавливаем данные для массовой обработки
         processed_data = []
@@ -276,7 +329,6 @@ def sync_github_items_daily():
 
                 item_id = item_path.split('/')[-1].replace('.json', '')
                 name = item_info['name']['lines']['ru']
-                # name_key = item_info['name']['key']  # Удалено
                 category = '/'.join(item_path.split('/')[2:-1])
                 color = item_info.get('color', 'DEFAULT')
 

@@ -20,6 +20,6 @@ from django.views.generic import RedirectView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
-    path('', RedirectView.as_view(url='auction/', permanent=True)),
-    path('auction/', include('auction.urls')),
+    path('', RedirectView.as_view(url='auction/', permanent=True)),  # Перенаправляем на домашнюю страницу аукциона
+    path('auction/', include('auction.urls')),  # Подключаем маршруты аукциона
 ]

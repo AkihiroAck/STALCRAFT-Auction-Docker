@@ -20,7 +20,9 @@
 ## Описание проекта
 
 **STALCRAFT-Auction-Docker** — это веб-приложение для управления аукционом, интегрированное с игровым проектом STALCRAFT.  
-Приложение автоматически получает данные о продажах из внешнего API и предоставляет удобный интерфейс для просмотра, поиска и управления этими данными.
+Проект разделен на два независимых слоя:
+- **Backend (Django)**: API + сбор и хранение данных.
+- **Frontend (React + Vite)**: современный интерфейс для работы с предметами и графиками.
 
 ---
 
@@ -28,17 +30,17 @@
 - **Синхронизация данных**: Автоматическое получение данных о продажах из API игрового проекта.
 - **Просмотр списка предметов**: Удобный интерфейс для просмотра всех доступных предметов.
 - **Поиск и фильтрация**: Возможность искать предметы по названию, категории и другим параметрам.
-- **История продаж**: Отслеживание истории продаж предметов. Просмотр до 50 000 последних продаж для одного предмета с удобным фильтром по цене и редкости предмета.
+- **История продаж**: Отслеживание истории продаж предметов. Просмотр до 5 000 последних продаж для одного предмета с удобным фильтром по цене и редкости предмета.
+- **Сжатие ответов**: Включено gzip-сжатие API-ответов (Django `GZipMiddleware`) и brotli/gzip для статических файлов через WhiteNoise.
 - **Интеграция цен в игровой интерфейс**: Пользователь может загрузить файл предметов из игры (`ru.lang`) и получает изменённый файл, где для каждого предмета указана средняя цена за выбранный период. Эти цены будут отображаться рядом с предметами в игре.
 
 ---
 
 ### Доступные страницы:
-- [/auction/items/](http://localhost:8000/auction/items/) - Список всех предметов.
-
-- [/auction/items/<item_id>/](http://localhost:8000/auction/items/9mmq/) - Информация о продажах определённого предмета.
-
-- [/auction/upload-lang/](http://localhost:8000/auction/upload-lang/) - Пользователь загружает файл предметов из игры и получает обратно файл с добавленными средними ценами за выбранный период.
+- [http://localhost:5173/items](http://localhost:5173/items) - React-страница списка предметов с поиском, категориями и подкатегориями.
+- [http://localhost:5173/items/<item_id>](http://localhost:5173/items/9mmq) - React-страница графика истории продаж предмета.
+- [http://localhost:5173/upload-lang](http://localhost:5173/upload-lang) - Загрузка ru.lang и получение файла со средними ценами.
+- [http://localhost:5173/admin-panel](http://localhost:5173/admin-panel) - Админ-панель мониторинга Celery (запуск, остановка, активные задачи, live-логи).
 
 ---
 
@@ -71,7 +73,7 @@ DJANGO_SUPERUSER_PASSWORD=1234
 # STALCRAFT
 STALCRAFT_CLIENT_ID=SECRET_ID
 STALCRAFT_CLIENT_SECRET=SECRET_KEY
-STALCRAFT_DATABASE_LISTING=https://api.github.com/repos/EXBO-Studio/stalcraft-database/git/blobs/3a471a2d1325d8694405e1eec6af7a27fca96e53
+STALCRAFT_DATABASE_LISTING=https://raw.githubusercontent.com/EXBO-Studio/stalcraft-database/main/ru/listing.json
 
 # PostgreSQL
 POSTGRES_DATABASE_NAME=POSTGRESQL_DATABASE_NAME
@@ -92,7 +94,7 @@ REDIS_DB=0
 
 Примечание:
 - `STALCRAFT_CLIENT_ID` и `STALCRAFT_CLIENT_SECRET` - Получаются от разработчиков игры. Нужны для получения историй продаж (`start_get_history`).
-- `STALCRAFT_DATABASE_LISTING` - api.github для получения [listing.json](https://github.com/EXBO-Studio/stalcraft-database/blob/main/ru/listing.json) (список предметов)
+- `STALCRAFT_DATABASE_LISTING` - URL до [listing.json](https://github.com/EXBO-Studio/stalcraft-database/blob/main/ru/listing.json) (список предметов). Рекомендуется `raw .../main/ru/listing.json`, чтобы всегда получать актуальные категории и пути.
 
 ### 3. Запуск с помощью Docker
 Для запуска всех сервисов выполните:
@@ -102,8 +104,22 @@ docker-compose up
 ```
 
 После успешного запуска:
-- Приложение будет доступно по адресу: [localhost:8000](http://localhost:8000) (список предметов)
+- Frontend будет доступен по адресу: [localhost:5173](http://localhost:5173)
+- Backend API будет доступен по адресу: [localhost:8000/auction/api](http://localhost:8000/auction/api/items/)
 - pgAdmin: [localhost:5050](http://localhost:5050) (логин и пароль указаны в `.env`)
+
+Примечание для разработки фронта:
+- Изменения в файлах `frontend/src/*` применяются автоматически в Docker (hot-reload) без пересборки образа.
+- Если контейнер `frontend` запущен, достаточно просто сохранить файл — страница обновится сама.
+
+Доступ в админ-панель:
+- Выполняется через Django-пользователя с правами `is_staff`/`superuser`.
+- Учетная запись создается из переменных `DJANGO_SUPERUSER_USERNAME` и `DJANGO_SUPERUSER_PASSWORD` при старте backend.
+
+Мониторинг Celery в админ-панели:
+- Отображает workers, активные/ожидающие задачи, список доступных задач для ручного запуска.
+- Поддерживает остановку активной задачи (`revoke terminate`).
+- Логи показываются в реальном времени (polling каждые 2 секунды) для `app`, `worker`, `beat`.
 
 ### 4. Миграции базы данных и collectstatic
 Миграции и collectstatic выполняются автоматически с помощью [`backend/entrypoint_web.sh`](backend/entrypoint_web.sh)
@@ -158,6 +174,10 @@ docker-compose down -v
   - **entrypoint_celery.sh** — скрипт запуска Celery внутри контейнера.
   - **entrypoint_web.sh** — скрипт запуска веб-приложения (Django + Gunicorn).
   - **requirements.txt** — список зависимостей Python-пакетов.
+- **frontend/** — отдельный React-клиент.
+  - **src/pages/** — страницы списка предметов, графика и загрузки ru.lang.
+  - **src/components/** — переиспользуемые UI-компоненты (категории, поиск).
+  - **src/api.js** — клиент для работы с Django API.
 - **docker-compose.yml** — конфигурация для запуска всех сервисов (PostgreSQL, Redis, backend, Celery) через Docker Compose.
 - **.env** — файл с переменными окружения (секреты, ключи, настройки БД и др.).
 
@@ -165,3 +185,17 @@ docker-compose down -v
 
 ## API интеграция
 Приложение интегрируется с игровым проектом STALCRAFT через API. Данные о продажах синхронизируются ежедневно с помощью цикличной задачи Celery. Для настройки API используйте переменные `STALCRAFT_CLIENT_ID`, `STALCRAFT_CLIENT_SECRET` в `.env`. Без них от функции в Celery `start_get_history` вы получите ошибку - `{'title': 'Unauthorized', 'status': 401, 'details': {}}`
+
+---
+
+## Производительность API продаж
+
+- Максимальный лимит API продаж ограничен до `5000` (backend и frontend).
+- Для API-ответов включено gzip-сжатие через Django middleware.
+- Для статических файлов включена поддержка gzip/brotli через WhiteNoise.
+- Для reverse proxy подготовлен пример конфига с gzip+brotli: `deploy/nginx/api-proxy.conf`.
+
+### Индексация SaleHistory
+
+- Добавлен индекс для быстрого чтения последних продаж по предмету: `(item_id, time DESC)`.
+- Миграция: `backend/scaw/auction/migrations/0001_salehistory_item_time_index.py`.
